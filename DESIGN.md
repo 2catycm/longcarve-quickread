@@ -21,6 +21,9 @@
 
 **关系层 —— PDTB。** Prasad et al. (2018, PDTB 3.0) 证明段落间的关系是可枚举的有限集合（Temporal / Contingency / Comparison / Expansion 四个 sense 类，向下细分），并且显式连接词与隐式关系可以分别标注。关系有限，才可能被"压缩成标签"——L2 不做文本压缩，它把一串 nucleus 变成 `[contrast×3]` 这样的**关系运行段**，相同的相邻关系合并成一段。这是把"这一段在论证什么"从句子级提升到论证级，而不是删句。
 
+
+**实现边界：只做显式关系。** L2 只在有显式连接词（because、however、therefore 等）或标点信号时给 PDTB sense；没有显式标记的相邻 nucleus 一律记 `continuation`，不猜隐式关系。隐式关系标注（PDTB 的 implicit relations）是独立的计算语言学问题，需要标注数据和模型；本插件不声称解决它。读者若需要隐式关系，应 `expand` 回原文，或接一个独立的 implicit-relation annotator。代价是英文段落可能得到大量 `continuation`（#88：`07_related_work` 的 L1 保留率 95.9%），但每个标签仍对应一个可审计的显式信号，不是模型猜测。
+
 **目标函数 —— Information Bottleneck 与 MDL。** Tishby, Pereira & Bialek (1999) 把压缩写成 `min I(X;T) − β·I(T;Y)`：T 是压缩表示，X 是原文，Y 是任务相关变量。这条式子的价值在于它说清了"压到多少算够"：**β 是读者的耐心，不是文本的属性**。Rissanen 的 MDL 给出互补视角：一个好摘要 = 更短的码 + 更短的"用码重建"的描述。
 
 于是"只剩一个字"不是终点，而是 β→∞ 的**退化边界**：此时 I(X;T) 极小，I(T;Y) 也一起塌掉——寓言的教训恰恰是"极限不可取"，而不是"极限最优雅"。
