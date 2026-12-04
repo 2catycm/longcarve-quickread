@@ -55,6 +55,13 @@ SENT_END = re.compile(r"(?<=[。！？!?;；])|(?<=[.;])\s+")
 WORD = re.compile(r"[A-Za-z][A-Za-z-]{2,}|[\u4e00-\u9fff]{2,4}")
 HEADING = re.compile(r"^(?:#{1,6}\s+(.*)|\\(?:sub)*section\*?\{(.*)\}\s*|\\paragraph\{(.*)\}\s*)$")
 
+# Sentences that carry data rather than argument. Academic body paragraphs are
+# "claim first, support after", so a data-bearing sentence is an evidence
+# satellite of whatever preceded it — a job you can recognise by its payload
+# (numbers, citations, table/figure pointers) without reading for meaning.
+LATEX_ONLY = re.compile(r"(?:\\(?:label|cite|ref|eqref|cref|begin|end|item|includegraphics|footnote)\s*\{[^{}]*\}\s*)+")
+DATA = re.compile(r"\\cite|\\ref|Table~|Fig\.?~|\bpercent|\d\s*\\?%|\(\s*see\b|\bwe (?:ran|measured|observed)\b")
+
 
 def sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
@@ -97,6 +104,24 @@ class Node:
         }
 
 
+def join_text(parts: list[str], sep: str = " ") -> str:
+    """Join verbatim slices without inventing width.
+
+    A space between two sentences that already end in punctuation is a character
+    the source never had, and it was enough to make L2 measure longer than L1.
+    """
+    out = ""
+    for part in parts:
+        if not part:
+            continue
+        if not out:
+            out = part
+            continue
+        glue = "" if out[-1] in "。！？!?;；:：,，.)）]" else sep
+        out = glue.join((out, part))
+    return out
+
+
 def _emit_sentence(text: str, a: int, b: int, base: int, out: list) -> None:
     segment = text[a:b]
     lead = len(segment) - len(segment.lstrip())
@@ -131,27 +156,47 @@ def split_sentences(text: str, base: int) -> list[tuple[str, int, int]]:
 def parse_blocks(text: str) -> tuple[Node, list[Node]]:
     doc = Node("L0:doc", 0, "doc", text, [[0, len(text)]])
     blocks: list[Node] = []
-    pos = 0
     section = 0
+    # A paragraph is what a blank line ends, not what a newline ends. LaTeX authors
+    # (and this project's own sections) write one sentence per line, so line-wise
+    # blocking made every "paragraph" one sentence and the RST judgement at L1 had
+    # nothing to judge. Grouping here is what makes rung 1 mean anything.
+    buf: list[tuple[str, int, int]] = []
+
+    def flush() -> None:
+        if not buf:
+            return
+        joined = "\n".join(part for part, _, _ in buf)
+        kind = "item" if re.match(r"^([-*+]|\d+[.)])\s+", buf[0][0]) else "para"
+        blocks.append(Node(f"L0:b{len(blocks) + 1}", 0, kind, joined,
+                           [[buf[0][1], buf[-1][2]]]))
+        buf.clear()
+
+    pos = 0
     for chunk in text.split("\n"):
         start = pos
         pos += len(chunk) + 1
         body = chunk.strip()
+        offset = chunk.index(body) if body else 0
+        heading = HEADING.match(body) if body else None
         if not body:
+            flush()
             continue
-        heading = HEADING.match(body)
         if heading:
+            flush()
             section += 1
             label = next((g for g in heading.groups() if g), "").strip()
             node = Node(f"L0:s{section}", 0, "heading", label,
-                        [[start + chunk.index(body), start + chunk.index(body) + len(body)]])
+                        [[start + offset, start + offset + len(body)]])
             node.children = [f"section-{section}"]
             blocks.append(node)
             continue
-        kind = "item" if re.match(r"^([-*+]|\d+[.)])\s+", body) else "para"
-        offset = chunk.index(body)
-        blocks.append(Node(f"L0:b{len(blocks) + 1}", 0, kind, body,
-                           [[start + offset, start + offset + len(body)]]))
+        if re.match(r"^([-*+]|\d+[.)])\s+", body):
+            flush()
+        buf.append((body, start + offset, start + offset + len(body)))
+        if body.endswith("\\\\"):
+            flush()
+    flush()
     doc.children = [b.id for b in blocks]
     return doc, blocks
 
@@ -172,14 +217,29 @@ def l1_paragraphs(blocks: list[Node]) -> list[Node]:
         for word in content_terms(block.text):
             terms[word.lower()] = terms.get(word.lower(), 0) + 1
         ranked = []
+        seen: set[str] = set()
+        prev_len = 0
         for index, (sentence, start, end) in enumerate(sentences):
+            if LATEX_ONLY.fullmatch(sentence.strip()):
+                continue  # \label{...} is layout, not a claim
             score = sum(terms.get(w.lower(), 0) for w in content_terms(sentence))
             cue = sense_of(sentence)
             # A cue word is a signal about the sentence's job, not its importance:
             # evidence/purpose sentences explain a nucleus, they are not the point.
             role = "satellite" if cue in ("evidence", "elaboration") else "nucleus"
+            fresh = {w.lower() for w in content_terms(sentence)} - seen
             if index == 0:
                 role = "nucleus"
+            elif DATA.search(sentence) and cue not in ("contrast", "conclusion"):
+                role, cue = "satellite", cue or "evidence"
+            elif not fresh and len(sentence) <= 1.6 * prev_len:
+                # Explicit connectives are rare outside English academic prose, so
+                # cue words alone leave everything a nucleus. Fall back on lexical
+                # cohesion (Halliday & Hasan 1976): a sentence that introduces no
+                # term not already on the table is restating, not advancing.
+                role, cue = "satellite", cue or "elaboration"
+            seen |= {w.lower() for w in content_terms(sentence)}
+            prev_len = len(sentence)
             ranked.append((role, score, index, sentence, start, end, cue))
         for role, score, index, sentence, start, end, cue in ranked:
             if role == "satellite" and len(ranked) > 2:
@@ -201,27 +261,35 @@ def l2_relations(nodes: list[Node]) -> list[Node]:
     nuclei = [n for n in nodes if n.role == "nucleus"]
     if not nuclei:
         return []
-    labels: list[str | None] = [None] + [sense_of(n.text) or "continuation"
-                                         for n in nuclei[1:]]
-    runs: list[tuple[str, list[Node]]] = []
-    for index in range(1, len(nuclei)):
-        sense = labels[index]
-        if runs and runs[-1][0] == sense:
-            runs[-1][1].append(nuclei[index])
+    # Each nucleus belongs to exactly one run. The earlier version seeded a new run
+    # with both the previous nucleus and the current one, so every boundary sentence
+    # lived in two runs and L2 could be *longer* than L1.
+    runs: list[tuple[str, list[Node]]] = [("continuation", [nuclei[0]])]
+    for node in nuclei[1:]:
+        sense = sense_of(node.text) or "continuation"
+        if runs[-1][0] == sense:
+            runs[-1][1].append(node)
         else:
-            runs.append((sense, [nuclei[index - 1], nuclei[index]]))
+            runs.append((sense, [node]))
     out: list[Node] = []
     for sense, members in runs:
         unique = list({n.id: n for n in members}.values())
-        text = f"[{sense}×{len(members)}] {members[0].text[:50]}… → {members[-1].text[:50]}"
+        # The relation is a *label*, not a rewrite: text stays a verbatim join of
+        # the nuclei it covers, so every rung can still be expanded byte-for-byte.
+        text = join_text([n.text for n in unique])
         out.append(Node(f"L2:{sense}:{sha('|'.join(n.id for n in unique))}", 2,
-                        "relation", text, [s for n in unique for s in n.src],
+                        "relation", text, [sp for n in unique for sp in n.src],
                         sense=sense, children=[n.id for n in unique]))
     return out
 
 
-def l3_sections(doc: Node, l1: list[Node]) -> list[Node]:
-    """Per section, keep the nucleus chain only: the spine of the argument.
+def l3_sections(doc: Node, l2: list[Node]) -> list[Node]:
+    """Per section, keep the relation runs that carry the spine of the argument.
+
+    L3 projects L2, not L1. Projecting L1 let a section spine cover more text than
+    the relation rung it was supposed to compress — the same non-monotonicity that
+    L4-from-L1 had, and it only surfaced when the ladder was pointed at a real
+    paper (tests/test_host_corpus.py).
 
     Section boundaries come from the source, not from a model's judgement, so a
     rung can never quietly move a claim into the neighbouring argument.
@@ -230,9 +298,7 @@ def l3_sections(doc: Node, l1: list[Node]) -> list[Node]:
     bounds = [b.src[0][0] for b in headings] or [0]
     out: list[Node] = []
     buckets: dict[int, list[Node]] = {i: [] for i in range(len(bounds))}
-    for node in l1:
-        if node.role != "nucleus":
-            continue
+    for node in l2:
         index = max(i for i, start in enumerate(bounds) if node.src[0][0] >= start)
         buckets[index].append(node)
     for index, nodes in buckets.items():
@@ -253,33 +319,60 @@ def l3_sections(doc: Node, l1: list[Node]) -> list[Node]:
         keep = [node for ok, _, _, node in scored if ok][:budget] or [nodes[0]]
         keep_ids = {n.id for n in keep}
         nodes = [n for n in nodes if n.id in keep_ids]
-        text = " ".join(n.text for n in nodes)
+        text = join_text([n.text for n in nodes])
         out.append(Node(f"L3:s{index}:{sha(label)}", 3, "section_spine", text,
-                        [s for n in nodes for s in n.src],
+                        [sp for n in nodes for sp in n.src],
                         children=[n.id for n in nodes]))
     return out
 
 
-def l4_abstract(l3: list[Node], sentences: dict[str, Node], k: int = 5) -> Node:
-    """Highest-centrality sentences *of the section spines*, stitched verbatim.
+def _first_sentence(node: Node, by_id: dict[str, Node]) -> Node | None:
+    """Walk a derived node down to the first verbatim sentence it covers.
+
+    An abstract states one claim per section, not one *spine* per section: taking
+    the whole spine made L4 78% of L3 and read like a second draft of the paper.
+    """
+    seen = set()
+    while node and node.id not in seen:
+        seen.add(node.id)
+        if node.kind == "sentence":
+            return node
+        if not node.children:
+            return None
+        node = by_id.get(node.children[0])
+    return node if node and node.kind == "sentence" else None
+
+
+def l4_abstract(l3: list[Node], by_id: dict[str, Node], k: int = 5) -> Node:
+    """One claim per section: the first verbatim sentence of each section spine.
 
     L4 projects L3, not L1. Doing it from L1 looked better on short samples and
     broke monotonicity on a real paper section: a global top-5 can cover more text
     than the per-section spines it was supposed to summarize. Each rung must
     project the rung below it, or "compression" means nothing.
     """
-    nuclei = [sentences[cid] for node in l3 for cid in node.children if cid in sentences]
     freq: dict[str, int] = {}
-    for node in nuclei:
+    for node in l3:
         for word in set(w.lower() for w in content_terms(node.text)):
             freq[word] = freq.get(word, 0) + 1
-    scored = sorted(nuclei, key=lambda n: -sum(freq.get(w.lower(), 0)
-                                               for w in set(content_terms(n.text))))
-    chosen = scored[:k]
-    chosen.sort(key=lambda n: n.src[0][0])  # keep reading order: order carries meaning
-    text = " / ".join(n.text for n in chosen)
-    return Node("L4:abstract", 4, "abstract", text, [s for n in chosen for s in n.src],
-                children=[n.id for n in chosen])
+    scored = sorted(l3, key=lambda n: -sum(freq.get(w.lower(), 0)
+                                           for w in set(content_terms(n.text))))
+    # Budget in characters as well as in nodes: joining near-equal node counts with
+    # separators can make the abstract *longer* than the spines it abstracts.
+    k_cap = int(len(join_text([n.text for n in l3])) * 0.8)
+    chosen, used = [], 0
+    for node in scored[:k]:
+        if used + len(node.text) > k_cap and chosen:
+            continue
+        chosen.append(node)
+        used += len(node.text)
+    if not chosen:
+        chosen = scored[:1]
+    claims = [c for c in (_first_sentence(n, by_id) for n in chosen) if c]
+    claims.sort(key=lambda n: n.src[0][0])  # keep reading order: order carries meaning
+    text = join_text([c.text for c in claims], " / ")
+    return Node("L4:abstract", 4, "abstract", text,
+                [sp for c in claims for sp in c.src], children=[c.id for c in claims])
 
 
 def l5_title(abstract: Node, limit: int = 4) -> Node:
@@ -298,11 +391,12 @@ def build(text: str) -> dict:
     doc._blocks = blocks
     l1 = l1_paragraphs(blocks)
     l2 = l2_relations(l1)
-    l3 = l3_sections(doc, l1)
-    l4 = l4_abstract(l3, {n.id: n for n in l1})
-    l5 = l5_title(l4)
-    nodes = [doc] + blocks + l1 + l2 + l3 + [l4, l5]
+    l3 = l3_sections(doc, l2)
+    nodes = [doc] + blocks + l1 + l2 + l3
     by_id = {n.id: n for n in nodes}
+    l4 = l4_abstract(l3, by_id)
+    l5 = l5_title(l4)
+    nodes += [l4, l5]
     ladder = {level: [n.as_dict() for n in nodes if n.level == level]
               for level in range(6)}
     return {
@@ -311,7 +405,9 @@ def build(text: str) -> dict:
         "levels": ladder,
         "stats": {str(level): {
             "nodes": len(ladder[level]),
-            "chars": sum(len(n["text"]) for n in ladder[level]),
+            # Width counted in non-whitespace characters: a join must not be able to
+            # look longer than its parts just because separators were inserted.
+            "chars": sum(len(re.sub(r"\s", "", n["text"])) for n in ladder[level]),
             # coverage: how much of the source is still reachable from this rung
             "cover": len({i for n in ladder[level] for start, end in n["src"]
                           for i in range(start, end)}),

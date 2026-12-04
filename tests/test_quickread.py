@@ -12,6 +12,31 @@ import quickread  # noqa: E402
 SAMPLE = ROOT / "examples" / "sample.md"
 
 
+class ParagraphBlockingTest(unittest.TestCase):
+    """A paragraph is what a blank line ends, not what a newline ends."""
+
+    TEX = "\\section{Intro}\nFirst claim of the section.\nSecond sentence adds detail.\nThird one closes.\n\nNext paragraph here. It has two sentences.\n"
+
+    def test_one_sentence_per_line_groups_into_a_paragraph(self):
+        _, blocks = quickread.parse_blocks(self.TEX)
+        paras = [b for b in blocks if b.kind == "para"]
+        self.assertEqual(len(paras), 2, [b.text for b in paras])
+        self.assertEqual(len(quickread.split_sentences(paras[0].text, paras[0].src[0][0])), 3)
+
+    def test_paragraph_span_covers_every_line_it_joined(self):
+        text = self.TEX
+        _, blocks = quickread.parse_blocks(text)
+        para = next(b for b in blocks if b.kind == "para")
+        a, b = para.src[0]
+        self.assertEqual(text[a:b].replace("\n", " ").split(), para.text.split())
+
+    def test_latex_labels_are_not_claims(self):
+        text = "\\section{A}\n\\label{sec:a}\nA real sentence follows here.\n"
+        result = quickread.build(text)
+        texts = [n["text"] for n in result["levels"][1]]
+        self.assertNotIn("\\label{sec:a}", texts)
+
+
 class LadderTest(unittest.TestCase):
     def setUp(self):
         self.text = SAMPLE.read_text(encoding="utf-8")
