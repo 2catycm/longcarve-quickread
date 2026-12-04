@@ -97,20 +97,34 @@ class Node:
         }
 
 
+def _emit_sentence(text: str, a: int, b: int, base: int, out: list) -> None:
+    segment = text[a:b]
+    lead = len(segment) - len(segment.lstrip())
+    body = segment.strip()
+    if body:
+        out.append((body, base + a + lead, base + a + lead + len(body)))
+
+
 def split_sentences(text: str, base: int) -> list[tuple[str, int, int]]:
-    """Return (sentence, start, end) with absolute offsets into the source."""
-    out, cursor = [], 0
-    for part in SENT_END.split(text):
-        if not part:
-            continue
-        stripped = part.strip()
-        if not stripped:
-            cursor += len(part)
-            continue
-        lead = len(part) - len(part.lstrip())
-        start = base + cursor + lead
-        out.append((stripped, start, start + len(stripped)))
-        cursor += len(part)
+    """Return (sentence, start, end) with absolute offsets into the source.
+
+    Hand-rolled instead of ``re.split``: a regex that consumes the separator also
+    consumes its bytes, and every later offset silently drifts. Offsets are the
+    only reason this tool exists, so they are computed by scanning, never by
+    splitting.
+    """
+    out: list[tuple[str, int, int]] = []
+    start = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        cut = char in "。！？!?;；" or (
+            char == "." and (index + 1 == len(text) or text[index + 1] in " \n\t"))
+        if cut:
+            _emit_sentence(text, start, index + 1, base, out)
+            start = index + 1
+        index += 1
+    _emit_sentence(text, start, len(text), base, out)
     return out
 
 
