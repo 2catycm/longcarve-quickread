@@ -12,10 +12,10 @@ longcarve-quickread expand paper.md L1:L0:b2:s0   # 某个节点背后的原文
 ## 它压成什么
 
 ```
-L0 源块 → L1 段内核心句（nucleus 保留，satellite 标注降级）
-        → L2 段落间关系（PDTB sense），连续同关系合并成运行段
-        → L3 每节只剩本节主张（最多 3 句）
-        → L4 全篇 5 个中心句，按原序拼接
+L0 源块（段落以空行结尾，不以换行结尾）→ L1 段内核心句（nucleus 保留，satellite 标注降级）
+        → L2 段落间关系（PDTB sense），连续同关系合并成运行段，每个 nucleus 只属于一段
+        → L3 每节只剩本节主张（比例预算 25%，至少 2 段）
+        → L4 每节一条主张，按原序拼接
         → L5 标题（仍是原文 token）
 ```
 
@@ -31,6 +31,18 @@ L5  nodes=  1  chars=   31  covers=  0.0% of source
 ```
 
 覆盖率只减不增，`check` 会验证这一点；一旦高层"凭空多出"内容，它直接失败。
+
+## 在真论文上跑
+
+样例全绿说明不了什么，所以测试里有一组会指向真实语料：
+
+```bash
+QUICKREAD_HOST=/path/to/latex/project python3 -m pytest -q tests/test_host_corpus.py
+```
+
+它只断言三条对任何输入都必须成立的性质——可溯、单调、默认摘录。没有语料时它
+**大声 skip**，不会假装通过。第二节那五个结构性 bug（段落按行切、运行段边界重复、
+L3 跨级投影、拼接凭空造宽度、摘要复述 spine）全是这组测试第一次指到真稿时打出来的。
 
 ## 三个设计决定
 
