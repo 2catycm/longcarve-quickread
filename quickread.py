@@ -53,7 +53,7 @@ we our you your they their not no but if then than so such can may might will wo
 
 SENT_END = re.compile(r"(?<=[。！？!?;；])|(?<=[.;])\s+")
 WORD = re.compile(r"[A-Za-z][A-Za-z-]{2,}|[\u4e00-\u9fff]{2,4}")
-HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
+HEADING = re.compile(r"^(?:#{1,6}\s+(.*)|\\(?:sub)*section\*?\{(.*)\}\s*|\\paragraph\{(.*)\}\s*)$")
 
 
 def sha(text: str) -> str:
@@ -142,7 +142,8 @@ def parse_blocks(text: str) -> tuple[Node, list[Node]]:
         heading = HEADING.match(body)
         if heading:
             section += 1
-            node = Node(f"L0:s{section}", 0, "heading", heading.group(2).strip(),
+            label = next((g for g in heading.groups() if g), "").strip()
+            node = Node(f"L0:s{section}", 0, "heading", label,
                         [[start + chunk.index(body), start + chunk.index(body) + len(body)]])
             node.children = [f"section-{section}"]
             blocks.append(node)
@@ -246,7 +247,10 @@ def l3_sections(doc: Node, l1: list[Node]) -> list[Node]:
             hits = sum(1 for w in content_terms(node.text) if w.lower() in terms)
             verdict = node.sense in ("conclusion", "cause")
             scored.append((verdict or hits > 0 or position == 0, hits, position, node))
-        keep = [node for ok, _, _, node in scored if ok][:3] or [nodes[0]]
+        # Budget by ratio, not by constant: a section with 40 sentences and one with
+        # 4 cannot both be "top 3". 25% of the section's nuclei, at least 2.
+        budget = max(2, round(len(nodes) * 0.25))
+        keep = [node for ok, _, _, node in scored if ok][:budget] or [nodes[0]]
         keep_ids = {n.id for n in keep}
         nodes = [n for n in nodes if n.id in keep_ids]
         text = " ".join(n.text for n in nodes)
@@ -256,7 +260,7 @@ def l3_sections(doc: Node, l1: list[Node]) -> list[Node]:
     return out
 
 
-def l4_abstract(l3: list[Node], k: int = 5) -> Node:
+def l4_abstract(l3: list[Node], sentences: dict[str, Node], k: int = 5) -> Node:
     """Highest-centrality sentences *of the section spines*, stitched verbatim.
 
     L4 projects L3, not L1. Doing it from L1 looked better on short samples and
@@ -264,7 +268,7 @@ def l4_abstract(l3: list[Node], k: int = 5) -> Node:
     than the per-section spines it was supposed to summarize. Each rung must
     project the rung below it, or "compression" means nothing.
     """
-    nuclei = list(l3)
+    nuclei = [sentences[cid] for node in l3 for cid in node.children if cid in sentences]
     freq: dict[str, int] = {}
     for node in nuclei:
         for word in set(w.lower() for w in content_terms(node.text)):
@@ -295,7 +299,7 @@ def build(text: str) -> dict:
     l1 = l1_paragraphs(blocks)
     l2 = l2_relations(l1)
     l3 = l3_sections(doc, l1)
-    l4 = l4_abstract(l3)
+    l4 = l4_abstract(l3, {n.id: n for n in l1})
     l5 = l5_title(l4)
     nodes = [doc] + blocks + l1 + l2 + l3 + [l4, l5]
     by_id = {n.id: n for n in nodes}
