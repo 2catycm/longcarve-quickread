@@ -256,9 +256,15 @@ def l3_sections(doc: Node, l1: list[Node]) -> list[Node]:
     return out
 
 
-def l4_abstract(l1: list[Node], k: int = 5) -> Node:
-    """Highest-centrality nuclei, stitched verbatim. Extractive, so it stays auditable."""
-    nuclei = [n for n in l1 if n.role == "nucleus"]
+def l4_abstract(l3: list[Node], k: int = 5) -> Node:
+    """Highest-centrality sentences *of the section spines*, stitched verbatim.
+
+    L4 projects L3, not L1. Doing it from L1 looked better on short samples and
+    broke monotonicity on a real paper section: a global top-5 can cover more text
+    than the per-section spines it was supposed to summarize. Each rung must
+    project the rung below it, or "compression" means nothing.
+    """
+    nuclei = list(l3)
     freq: dict[str, int] = {}
     for node in nuclei:
         for word in set(w.lower() for w in content_terms(node.text)):
@@ -272,13 +278,10 @@ def l4_abstract(l1: list[Node], k: int = 5) -> Node:
                 children=[n.id for n in chosen])
 
 
-def l5_title(l1: list[Node], limit: int = 4) -> Node:
+def l5_title(abstract: Node, limit: int = 4) -> Node:
     freq: dict[str, int] = {}
-    for node in l1:
-        if node.role != "nucleus":
-            continue
-        for word in content_terms(node.text):
-            freq[word] = freq.get(word, 0) + 1
+    for word in content_terms(abstract.text):
+        freq[word] = freq.get(word, 0) + 1
     terms = sorted(freq, key=lambda w: (-freq[w], w))[:limit]
     return Node("L5:title", 5, "title", " · ".join(terms), [], children=["L4:abstract"])
 
@@ -290,8 +293,11 @@ def build(text: str) -> dict:
     doc, blocks = parse_blocks(text)
     doc._blocks = blocks
     l1 = l1_paragraphs(blocks)
-    nodes = [doc] + blocks + l1 + l2_relations(l1) + l3_sections(doc, l1) + \
-            [l4_abstract(l1), l5_title(l1)]
+    l2 = l2_relations(l1)
+    l3 = l3_sections(doc, l1)
+    l4 = l4_abstract(l3)
+    l5 = l5_title(l4)
+    nodes = [doc] + blocks + l1 + l2 + l3 + [l4, l5]
     by_id = {n.id: n for n in nodes}
     ladder = {level: [n.as_dict() for n in nodes if n.level == level]
               for level in range(6)}
