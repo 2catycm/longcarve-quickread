@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "quickread",
+  "title": "观澜 · 量子波动速读",
+  "summary": "把长文压成一条可审计的阶梯：nucleus/satellite 筛选、PDTB 关系合并、分节主张、摘要、标题；每级都能回溯到原文字节。",
+  "kind": "tool",
+  "min_host_api": 1,
+  "provides": {
+    "cli": ["longcarve-quickread"],
+    "python": "quickread.py"
+  },
+  "agent": {
+    "docs": "DESIGN.md",
+    "cli": ["longcarve-quickread ladder <path>", "longcarve-quickread check <path>", "longcarve-quickread expand <path> <node>"],
+    "summary": "读长文前先跑 ladder：L1 核心句、L2 段落关系、L3 各节主张；要原文用 expand。",
+    "priority": 60
+  }
+}
